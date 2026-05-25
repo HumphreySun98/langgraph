@@ -1084,6 +1084,84 @@ async def test_return_direct(version: str) -> None:
     ]
 
 
+@pytest.mark.parametrize("version", REACT_TOOL_CALL_VERSIONS)
+@pytest.mark.parametrize("explicit_goto_end", [True, False])
+def test_return_direct_with_command_update(
+    sync_checkpointer: BaseCheckpointSaver,
+    version: Literal["v1", "v2"],
+    explicit_goto_end: bool,
+) -> None:
+    # Regression test for #5496: a `return_direct=True` tool that returns
+    # `Command(update=...)` must apply the state update to the checkpoint so it
+    # is visible to subsequent invocations on the same thread.
+
+    class FormState(AgentState):
+        populated_fields: list[str]
+
+    @dec_tool(return_direct=True)
+    def populate_fields(input: str) -> Command:
+        """Populate the form fields and stop."""
+        update = {
+            "populated_fields": ["name", "email", "phone"],
+            "messages": [
+                ToolMessage(
+                    "Populated 3 fields",
+                    tool_call_id="populate-1",
+                    name="populate_fields",
+                )
+            ],
+        }
+        if explicit_goto_end:
+            from langgraph.graph import END
+
+            return Command(update=update, goto=END)
+        return Command(update=update)
+
+    @dec_tool
+    def echo(input: str) -> str:
+        """Echo back the input (used in the follow-up invocation)."""
+        return f"echoed: {input}"
+
+    populate_call = [
+        ToolCall(name="populate_fields", args={"input": "go"}, id="populate-1"),
+    ]
+    echo_call = [
+        ToolCall(name="echo", args={"input": "second"}, id="echo-2"),
+    ]
+    model = FakeToolCallingModel(tool_calls=[populate_call, echo_call, []])
+    agent = create_react_agent(
+        model,
+        [populate_fields, echo],
+        state_schema=FormState,
+        checkpointer=sync_checkpointer,
+        version=version,
+    )
+
+    config = {"configurable": {"thread_id": f"5496-{version}-{explicit_goto_end}"}}
+
+    first = agent.invoke(
+        {"messages": [HumanMessage(content="go")], "populated_fields": []},
+        config=config,
+    )
+    assert first["populated_fields"] == ["name", "email", "phone"]
+    assert agent.get_state(config).values["populated_fields"] == [
+        "name",
+        "email",
+        "phone",
+    ]
+
+    second = agent.invoke(
+        {"messages": [HumanMessage(content="second")]},
+        config=config,
+    )
+    assert second["populated_fields"] == ["name", "email", "phone"]
+    assert agent.get_state(config).values["populated_fields"] == [
+        "name",
+        "email",
+        "phone",
+    ]
+
+
 def test_inspect_react() -> None:
     model = FakeToolCallingModel(tool_calls=[])
     agent = create_react_agent(model, [])
