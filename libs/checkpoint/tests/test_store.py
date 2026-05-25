@@ -427,6 +427,48 @@ def test_list_namespaces_empty_store() -> None:
     assert result == []
 
 
+@pytest.mark.parametrize(
+    "op,threshold,expected_keys",
+    [
+        ("$gt", 5, ["match"]),
+        ("$gte", 10, ["match"]),
+        ("$lt", 20, ["match"]),
+        ("$lte", 10, ["match"]),
+    ],
+)
+def test_numeric_filter_skips_items_missing_filtered_key(
+    op: str, threshold: int, expected_keys: list[str]
+) -> None:
+    store = InMemoryStore()
+    store.put(("docs",), "match", {"score": 10})
+    store.put(("docs",), "no_score", {"title": "no score field"})
+
+    results = store.search(("docs",), filter={"score": {op: threshold}})
+
+    assert [r.key for r in results] == expected_keys
+
+
+@pytest.mark.parametrize(
+    "op,threshold,expected_keys",
+    [
+        ("$gt", 5, ["match"]),
+        ("$gte", 10, ["match"]),
+        ("$lt", 20, ["match"]),
+        ("$lte", 10, ["match"]),
+    ],
+)
+def test_numeric_filter_skips_items_with_non_numeric_value(
+    op: str, threshold: int, expected_keys: list[str]
+) -> None:
+    store = InMemoryStore()
+    store.put(("docs",), "match", {"score": 10})
+    store.put(("docs",), "string_score", {"score": "high"})
+
+    results = store.search(("docs",), filter={"score": {op: threshold}})
+
+    assert [r.key for r in results] == expected_keys
+
+
 async def test_cannot_put_empty_namespace() -> None:
     store = InMemoryStore()
     doc = {"foo": "bar"}
