@@ -197,6 +197,11 @@ class PregelLoop:
     _migrate_checkpoint: Callable[[Checkpoint], None] | None
     submit: Submit
     channels: Mapping[str, BaseChannel]
+    # Whether any channel is an `UntrackedValue`. Computed once when
+    # `channels` is built (channels don't change during a loop), so the
+    # per-write / per-checkpoint hot paths can skip an O(#channels)
+    # `isinstance` scan on every call.
+    _has_untracked_channels: bool
     # Futures from `checkpointer.put_writes` calls that produced delta-channel
     # writes. `_checkpointer_put_after_previous` drains this list (swap to a
     # local `futs` then reset to `[]` and wait/gather) before putting the
@@ -431,9 +436,7 @@ class PregelLoop:
             writes_to_save = writes
 
         # check if any writes are to an UntrackedValue channel
-        if any(
-            isinstance(channel, UntrackedValue) for channel in self.channels.values()
-        ):
+        if self._has_untracked_channels:
             # we do not persist untracked values in checkpoints
             writes_to_save = [
                 # sanitize UntrackedValues that are nested within Send packets
@@ -1142,9 +1145,7 @@ class PregelLoop:
         elif "counters_since_delta_snapshot" in self.checkpoint_metadata:
             del self.checkpoint_metadata["counters_since_delta_snapshot"]
         # sanitize TASK channel in the checkpoint before saving (durability=="exit")
-        if TASKS in self.checkpoint["channel_values"] and any(
-            isinstance(channel, UntrackedValue) for channel in self.channels.values()
-        ):
+        if TASKS in self.checkpoint["channel_values"] and self._has_untracked_channels:
             sanitized_tasks = [
                 sanitize_untracked_values_in_send(value, self.channels)
                 if isinstance(value, Send)
@@ -1672,6 +1673,9 @@ class SyncPregelLoop(PregelLoop, AbstractContextManager):
             saver=self.checkpointer,
             config=self.checkpoint_config,
         )
+        self._has_untracked_channels = any(
+            isinstance(channel, UntrackedValue) for channel in self.channels.values()
+        )
         self.stack.push(self._suppress_interrupt)
         self.status = "input"
         self.step = self.checkpoint_metadata["step"] + 1
@@ -1930,6 +1934,9 @@ class AsyncPregelLoop(PregelLoop, AbstractAsyncContextManager):
             self.checkpoint,
             saver=self.checkpointer,
             config=self.checkpoint_config,
+        )
+        self._has_untracked_channels = any(
+            isinstance(channel, UntrackedValue) for channel in self.channels.values()
         )
         self.stack.push(self._suppress_interrupt)
         self.status = "input"
