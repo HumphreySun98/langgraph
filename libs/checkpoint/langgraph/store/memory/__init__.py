@@ -578,15 +578,25 @@ def _apply_operator(value: Any, operator: str, op_value: Any) -> bool:
     """Apply a comparison operator, matching PostgreSQL's JSONB behavior."""
     if operator == "$eq":
         return value == op_value
-    elif operator == "$gt":
-        return float(value) > float(op_value)
-    elif operator == "$gte":
-        return float(value) >= float(op_value)
-    elif operator == "$lt":
-        return float(value) < float(op_value)
-    elif operator == "$lte":
-        return float(value) <= float(op_value)
     elif operator == "$ne":
         return value != op_value
+    elif operator in ("$gt", "$gte", "$lt", "$lte"):
+        # Numeric comparisons coerce both sides with ``float``. An item that
+        # is missing the key (``value is None``) or stores a non-numeric value
+        # cannot be meaningfully ordered, so it simply does not match — it must
+        # not abort the whole search. This mirrors the NULL-safe SQL the
+        # Postgres store builds for the same query.
+        try:
+            left, right = float(value), float(op_value)
+        except (TypeError, ValueError):
+            return False
+        if operator == "$gt":
+            return left > right
+        elif operator == "$gte":
+            return left >= right
+        elif operator == "$lt":
+            return left < right
+        else:  # "$lte"
+            return left <= right
     else:
         raise ValueError(f"Unsupported operator: {operator}")

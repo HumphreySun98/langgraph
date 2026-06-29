@@ -316,6 +316,52 @@ def test_list_namespaces_basic() -> None:
     assert result == expected
 
 
+@pytest.mark.parametrize("operator", ["$gt", "$gte", "$lt", "$lte"])
+def test_search_numeric_filters_skip_non_numeric_values(operator: str) -> None:
+    """Numeric comparison operators must exclude items that are missing the
+    filtered key or store a non-numeric value, not abort the whole search.
+
+    Regression for the case where a single non-matching item poisoned the
+    entire ``search`` with an unhandled ``TypeError`` / ``ValueError`` from an
+    unconditional ``float()`` coercion. The expected behavior mirrors the
+    NULL-safe SQL the Postgres store builds for the same query.
+    """
+    store = InMemoryStore()
+    store.put(("docs",), "match", {"score": 10})
+    store.put(("docs",), "missing_key", {"title": "no score field"})
+    store.put(("docs",), "non_numeric", {"score": "high"})
+    store.put(("docs",), "none_value", {"score": None})
+
+    # A threshold of 5 keeps only the numeric item ("score": 10) for every
+    # operator that 10 satisfies; the missing / non-numeric / None items are
+    # silently skipped instead of raising.
+    results = store.search(("docs",), filter={"score": {operator: 5}})
+    keys = {item.key for item in results}
+
+    assert "missing_key" not in keys
+    assert "non_numeric" not in keys
+    assert "none_value" not in keys
+
+    if operator in ("$gt", "$gte"):
+        # 10 > 5 and 10 >= 5
+        assert keys == {"match"}
+    else:
+        # 10 is not < 5 nor <= 5, so nothing numeric matches either
+        assert keys == set()
+
+
+def test_search_numeric_filter_does_not_crash_on_missing_key() -> None:
+    """End-to-end repro from the issue: a single item missing the filtered
+    key must not abort ``search`` with a ``TypeError``."""
+    store = InMemoryStore()
+    store.put(("docs",), "a", {"score": 10})
+    store.put(("docs",), "b", {"title": "no score field"})
+
+    results = store.search(("docs",), filter={"score": {"$gt": 5}})
+
+    assert [item.key for item in results] == ["a"]
+
+
 def test_list_namespaces_with_wildcards() -> None:
     store = InMemoryStore()
 
